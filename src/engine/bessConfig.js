@@ -54,15 +54,18 @@ export function getInverterDefaultPrice(kw) {
   return 25000;
 }
 
+export const EUR_PLN_RATE = 4.25;
+
 export const POWERKEEPER_HARDWARE_SPECS = {
   MAX_CRATE_CONTINUOUS: 1.0,
   MAX_CRATE_PEAK_10S: 1.5,
   CELL_CHEMISTRY: 'LFP',
   VOLTAGE_NOMINAL_V: 800,
-  CYCLE_LIFE_80_DOD: 6000,
+  CYCLE_LIFE_80_DOD: 8760,
+  ATS_BACKUP_SWITCHOVER_MS: 10,
   DSO_GUARD_RESPONSE_MS: 10,
-  DC_COUPLED_EFFICIENCY: 0.975,
-  AC_GRID_EFFICIENCY: 0.945
+  DC_COUPLED_EFFICIENCY: 0.965,
+  AC_GRID_EFFICIENCY: 0.94
 };
 
 export const POWERKEEPER_PRESETS = [
@@ -284,9 +287,17 @@ export function resolveBessConfig(params = {}) {
     effectiveInverterKw,
     effectivePowerKw,
     dodPct: preset.dodPct,
-    dcCoupledEfficiency: preset.dcCoupledEfficiency,
-    acGridEfficiency: preset.acGridEfficiency,
-    roundTripEfficiency: params.couplingMode === 'ac' ? preset.acGridEfficiency : preset.dcCoupledEfficiency,
+    dcCoupledEfficiency: POWERKEEPER_HARDWARE_SPECS.DC_COUPLED_EFFICIENCY,
+    acGridEfficiency: POWERKEEPER_HARDWARE_SPECS.AC_GRID_EFFICIENCY,
+    dcRoundTripEfficiency: Number((POWERKEEPER_HARDWARE_SPECS.DC_COUPLED_EFFICIENCY ** 2).toFixed(3)),
+    acRoundTripEfficiency: Number((POWERKEEPER_HARDWARE_SPECS.AC_GRID_EFFICIENCY ** 2).toFixed(3)),
+    roundTripEfficiency: Number(
+      (
+        (params.couplingMode === 'ac'
+          ? POWERKEEPER_HARDWARE_SPECS.AC_GRID_EFFICIENCY
+          : POWERKEEPER_HARDWARE_SPECS.DC_COUPLED_EFFICIENCY) ** 2
+      ).toFixed(3)
+    ),
     responseMs: preset.responseMs,
     capexBatteryPln,
     capexInverterPln,

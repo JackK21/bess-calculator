@@ -228,16 +228,21 @@ export function PrintAuditReportModal({
 
             <div className="report-stream-grid">
               <div className="stream-card">
-                <div className="stream-title">🛡️ {t('Uniknięte Kary OSD za Moc Umowną', 'Avoided DSO Contracted Power Penalties')}</div>
-                <div className="stream-amount">{fmtMoney(metrics.annualAvoidedOsdPenaltyPln)}/{t('rok', 'yr')}</div>
-                <div className="stream-desc">{t('Formuła OSD: 10 × Stawka Sieciowa × Przekroczenie kwadransowe (zredukowano kary do 0 PLN)', '10x network fee formula for 15-min exceedance elimination')}</div>
+                <div className="stream-title">🛡️ {t('Optymalizacja Mocy Umownej & Kary OSD (§53)', 'Contracted Power Optimization & DSO Penalties (§53)')}</div>
+                <div className="stream-amount">{fmtMoney(metrics.annualPeakShavingSavingsPln)}/{t('rok', 'yr')}</div>
+                <div className="stream-desc">
+                  {t(
+                    `Dz.U. 2026/1182 §53 (${metrics.osdMeterType === 'non_interval' ? '10×max' : 'suma 10 max godzinowych'}); kary po BESS: ${fmtMoney(metrics.annualOsdPenaltiesAfterPln)}/rok`,
+                    `Dz.U. 2026/1182 §53 (${metrics.osdMeterType === 'non_interval' ? '10×max' : 'sum of top-10 hourly'}); penalties after BESS: ${fmtMoney(metrics.annualOsdPenaltiesAfterPln)}/yr`
+                  )}
+                </div>
               </div>
 
               <div className="stream-card">
                 <div className="stream-title">🏛️ {t('Ulga w Opłacie Mocowej URE 2026', 'URE 2026 Capacity Fee Savings')}</div>
                 <div className="stream-amount">{fmtMoney(metrics.annualUreCapacityFeeSavingsPln)}/{t('rok', 'yr')}</div>
                 <div className="stream-desc">
-                  {t('Przeskok z Koszyka K4 do', 'Jump to Basket')} <strong>{metrics.basketAfter}</strong> ({t('Rabat', 'Discount')} {metrics.basketDiscountAfterPct}%, {t('stawka bazowa 0,2194 PLN/kWh w oknie 07:00-22:00', 'base rate 0.2194 PLN/kWh')})
+                  {t(`Dominujący koszyk: ${metrics.basketBefore} →`, `Dominant basket: ${metrics.basketBefore} →`)} <strong>{metrics.basketAfter}</strong> ({t('Rabat', 'Discount')} {metrics.basketDiscountAfterPct}%, {t('stawka bazowa 0,2194 PLN/kWh w oknie 07:00-22:00 dni robocze', 'base rate 0.2194 PLN/kWh workdays 07:00-22:00')})
                 </div>
               </div>
 

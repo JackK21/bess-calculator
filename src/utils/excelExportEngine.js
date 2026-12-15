@@ -261,23 +261,23 @@ export function generatePowerKeeperExcelWorkbook({
    </Row>
    <Row>
     <Cell ss:StyleID="LabelBold"><Data ss:Type="String">Prosty Czas Zwrotu BESS (ROI):</Data></Cell>
-    <Cell ss:StyleID="DataDec"><Data ss:Type="Number">${m.roiYears || 1.0}</Data></Cell>
+    <Cell ss:StyleID="${m.roiYears ? 'DataDec' : 'DataCell'}"><Data ss:Type="${m.roiYears ? 'Number' : 'String'}">${m.roiYears ? m.roiYears : 'Brak zwrotu'}</Data></Cell>
     <Cell ss:MergeAcross="1" ss:StyleID="DataCell"><Data ss:Type="String">Lata zwrotu (CAPEX BESS / Oszczędności)</Data></Cell>
    </Row>
    <Row>
     <Cell ss:StyleID="LabelBold"><Data ss:Type="String">Łączny Zwrot Projektu (PV + BESS):</Data></Cell>
-    <Cell ss:StyleID="DataDec"><Data ss:Type="Number">${m.roiCombinedYears || 1.0}</Data></Cell>
+    <Cell ss:StyleID="${m.roiCombinedYears ? 'DataDec' : 'DataCell'}"><Data ss:Type="${m.roiCombinedYears ? 'Number' : 'String'}">${m.roiCombinedYears ? m.roiCombinedYears : 'Brak zwrotu'}</Data></Cell>
     <Cell ss:MergeAcross="1" ss:StyleID="DataCell"><Data ss:Type="String">Lata zwrotu całej inwestycji hybrydowej</Data></Cell>
    </Row>
    <Row>
     <Cell ss:StyleID="LabelBold"><Data ss:Type="String">Wartość Bieżąca Netto (NPV 10 lat):</Data></Cell>
     <Cell ss:StyleID="HighlightGreen"><Data ss:Type="Number">${cVal(m.npvPln)}</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="DataCell"><Data ss:Type="String">WACC dyskonto 6.0%, degradacja LFP 1.8%/rok</Data></Cell>
+    <Cell ss:MergeAcross="1" ss:StyleID="DataCell"><Data ss:Type="String">WACC dyskonto 7.0%, IRR: ${m.irrPct !== null && m.irrPct !== undefined ? `${m.irrPct}%` : 'brak'}</Data></Cell>
    </Row>
    <Row>
     <Cell ss:StyleID="LabelBold"><Data ss:Type="String">LCOS (Koszt Przechowania Energii):</Data></Cell>
-    <Cell ss:StyleID="DataDec"><Data ss:Type="Number">${Number(((m.lcosPlnPerKwh || 0.35) * currRate).toFixed(3))}</Data></Cell>
-    <Cell ss:MergeAcross="1" ss:StyleID="DataCell"><Data ss:Type="String">${currency}/kWh w horyzoncie 10 lat z O&amp;M</Data></Cell>
+    <Cell ss:StyleID="DataDec"><Data ss:Type="Number">${Number(((m.lcosPlnPerKwh ?? 0) * currRate).toFixed(3))}</Data></Cell>
+    <Cell ss:MergeAcross="1" ss:StyleID="DataCell"><Data ss:Type="String">${currency}/kWh w horyzoncie 10 lat z O&amp;M i kosztem ładowania</Data></Cell>
    </Row>
   </Table>
  </Worksheet>

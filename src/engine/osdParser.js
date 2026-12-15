@@ -6,11 +6,23 @@
 export function parseLocalizedNumber(raw) {
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
   if (raw === null || raw === undefined) return 0;
-  const cleaned = String(raw)
+  let cleaned = String(raw)
     .replace(/PLN|zł|zl|EUR|kWh|kW|MWh|%/gi, '')
     .replace(/[\s\u00A0']/g, '')
-    .replace(',', '.')
     .trim();
+  const hasDot = cleaned.includes('.');
+  const hasComma = cleaned.includes(',');
+  if (hasDot && hasComma) {
+    // Format "1.234,56" (EU) lub "1,234.56" (US): ostatni separator jest dziesiętny
+    if (cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')) {
+      cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+    } else {
+      cleaned = cleaned.replace(/,/g, '');
+    }
+  } else if (hasComma) {
+    const parts = cleaned.split(',');
+    cleaned = parts.length > 2 ? parts.join('') : cleaned.replace(',', '.');
+  }
   const num = parseFloat(cleaned);
   return Number.isFinite(num) ? num : 0;
 }
@@ -73,33 +85,8 @@ export function parseLoadProfileCsv(dataRows) {
   let timeCols = [];
   let ppeCode = '590243893032990758';
   let detectedUnit = 'auto';
-
-  for (let i = 0; i < Math.min(15, dataRows.length); i++) {
-    const row = dataRows[i];
-    if (!Array.isArray(row)) continue;
-    const joined = row.join(' ').toLowerCase();
-    const ppeMatch = joined.match(/\b(\d{16,18}|PL\d{16,20})\b/i);
-    if (ppeMatch) ppeCode = ppeMatch[1];
-    if (
-      joined.includes('jednostka:;kw') ||
-      joined.includes('jednostka: kw') ||
-      joined.includes('jednostka:[kw]') ||
-      joined.includes('[kw]') ||
-      joined.includes('moc [kw]') ||
-      joined.includes('moc czynna')
-    ) {
-      if (detectedUnit === 'auto') detectedUnit = 'kw';
-    } else if (
-      joined.includes('jednostka:;kwh') ||
-      joined.includes('jednostka: kwh') ||
-      joined.includes('jednostka:[kwh]') ||
-      joined.includes('[kwh]') ||
-      joined.includes('energia [kwh]') ||
-      joined.includes('energia czynna')
-    ) {
-      if (detectedUnit === 'auto') detectedUnit = 'kwh';
-    }
-  }
+  let detectedExportUnit = 'auto';
+  let unitDetectionSource = 'none';
 
   for (let i = 0; i < Math.min(35, dataRows.length); i++) {
     const row = dataRows[i];
@@ -158,8 +145,101 @@ export function parseLoadProfileCsv(dataRows) {
         }
       }
       if (dataColIdx !== -1 && valColIdx !== -1) {
-        if (rowLower[valColIdx].includes('kwh')) detectedUnit = 'kwh';
-        else if (rowLower[valColIdx].includes('kw')) detectedUnit = 'kw';
+        break;
+      }
+    }
+  }
+
+  // Priority 1: Vertical header row explicit column unit
+  if (!isMatrixFormat && headerRowIndex !== -1 && dataRows[headerRowIndex]) {
+    const hdrLower = dataRows[headerRowIndex].map(c => String(c ?? '').toLowerCase().trim());
+    if (valColIdx !== -1 && hdrLower[valColIdx] !== undefined) {
+      const valCell = hdrLower[valColIdx];
+      if (/\bkwh\b|\[kwh\]|\(kwh\)/i.test(valCell)) {
+        detectedUnit = 'kwh';
+        unitDetectionSource = 'column_header';
+      } else if (/\bkw\b|\[kw\]|\(kw\)/i.test(valCell)) {
+        detectedUnit = 'kw';
+        unitDetectionSource = 'column_header';
+      }
+    }
+    if (exportColIdx !== -1 && hdrLower[exportColIdx] !== undefined) {
+      const expCell = hdrLower[exportColIdx];
+      if (/\bkwh\b|\[kwh\]|\(kwh\)/i.test(expCell)) {
+        detectedExportUnit = 'kwh';
+      } else if (/\bkw\b|\[kw\]|\(kw\)/i.test(expCell)) {
+        detectedExportUnit = 'kw';
+      }
+    }
+  }
+
+  // Preamble rows for PPE extraction, Priority 2 (explicit Jednostka/Unit), and Priority 3 (fallback hint)
+  const preambleEnd = headerRowIndex > 0 ? headerRowIndex : Math.min(15, dataRows.length);
+  for (let i = 0; i < preambleEnd; i++) {
+    const row = dataRows[i];
+    if (!Array.isArray(row)) continue;
+    const joined = row.join(' ').toLowerCase();
+    const ppeMatch = joined.match(/\b(\d{16,18}|PL\d{16,20})\b/i);
+    if (ppeMatch) ppeCode = ppeMatch[1];
+
+    // Priority 2: Explicit Jednostka / Unit key-value
+    if (detectedUnit === 'auto') {
+      for (let c = 0; c < row.length; c++) {
+        const cellStr = String(row[c] ?? '').trim();
+        if (/^(jednostka|unit)\s*:?$/i.test(cellStr) && c + 1 < row.length) {
+          const nextStr = String(row[c + 1] ?? '').trim();
+          if (/\bkwh\b/i.test(nextStr)) {
+            detectedUnit = 'kwh';
+            unitDetectionSource = 'metadata_unit';
+            break;
+          } else if (/\bkw\b/i.test(nextStr)) {
+            detectedUnit = 'kw';
+            unitDetectionSource = 'metadata_unit';
+            break;
+          }
+        }
+        if (/\b(jednostka|unit)\s*[:=]\s*\[?kwh\]?\b/i.test(cellStr)) {
+          detectedUnit = 'kwh';
+          unitDetectionSource = 'metadata_unit';
+          break;
+        } else if (/\b(jednostka|unit)\s*[:=]\s*\[?kw\]?\b/i.test(cellStr)) {
+          detectedUnit = 'kw';
+          unitDetectionSource = 'metadata_unit';
+          break;
+        }
+      }
+      if (detectedUnit === 'auto') {
+        if (/\b(jednostka|unit)\s*[:=]\s*\[?kwh\]?\b/i.test(joined)) {
+          detectedUnit = 'kwh';
+          unitDetectionSource = 'metadata_unit';
+        } else if (/\b(jednostka|unit)\s*[:=]\s*\[?kw\]?\b/i.test(joined)) {
+          detectedUnit = 'kw';
+          unitDetectionSource = 'metadata_unit';
+        }
+      }
+    }
+  }
+
+  // Priority 3: Fallback metadata hint in preamble rows, excluding contracted/connection power
+  if (detectedUnit === 'auto') {
+    for (let i = 0; i < preambleEnd; i++) {
+      const row = dataRows[i];
+      if (!Array.isArray(row)) continue;
+      const sanitizedRow = row
+        .map(c =>
+          String(c ?? '')
+            .replace(/moc\s+(umown\w*|przyłączeniow\w*|przylaczeniow\w*|zamówion\w*|zamowion\w*)[^;,]*/gi, ' ')
+            .replace(/contracted\s+power[^;,]*/gi, ' ')
+        )
+        .join(' ')
+        .toLowerCase();
+      if (/\bkwh\b|energia\s+czynna/i.test(sanitizedRow)) {
+        detectedUnit = 'kwh';
+        unitDetectionSource = 'metadata_hint';
+        break;
+      } else if (/\bkw\b|moc\s+czynna|moc\s+średnia|moc\s+srednia/i.test(sanitizedRow)) {
+        detectedUnit = 'kw';
+        unitDetectionSource = 'metadata_hint';
         break;
       }
     }
@@ -273,6 +353,8 @@ export function parseLoadProfileCsv(dataRows) {
     error: false,
     ppeCode,
     detectedUnit,
+    detectedExportUnit,
+    unitDetectionSource,
     isMatrixFormat,
     detectedDt,
     totalRecords: rawPoints.length,

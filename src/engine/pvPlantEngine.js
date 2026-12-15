@@ -182,12 +182,17 @@ export function generatePvProfileSeries(points, pvConfig = {}) {
     tiltDeg = 35,
     enableOnlineWeather = false,
     onlineWeatherData = null,
-    weatherConfidencePct = 100 // Dokładność prognozy (0 - 100%)
+    weatherConfidencePct = 100, // Dokładność prognozy (0 - 100%)
+    exportPowerMultiplier = 1.0
   } = pvConfig;
 
   const len = points.length;
   const actualGenSeries = new Float32Array(len);
   const forecastGenSeries = new Float32Array(len);
+  const hasExportData = points.some(
+    pt => (pt.exportKw || pt.pvActualKw || pt.exportVal || pt.exportKwh || 0) > 0
+  );
+  let pvFallbackUsed = false;
   const errorMargin = Math.max(0, Math.min(100, weatherConfidencePct)) / 100;
 
   // Indeksowanie danych pogodowych Open-Meteo (jeśli aktywne)
@@ -219,9 +224,10 @@ export function generatePvProfileSeries(points, pvConfig = {}) {
 
     switch (pvMode) {
       case PV_MODES.CLIENT_ACTUAL: {
-        // Używamy zmierzonej generacji oddanej z pliku OSD, z fallbackiem analitycznym jeśli plik nie zawierał kolumny eksportu
-        const measured = Math.max(0, pt.exportKw || pt.pvActualKw || pt.exportVal || pt.exportKwh || 0);
-        if (measured === 0 && existingPvKwp > 0) {
+        // Używamy zmierzonej generacji oddanej z pliku OSD; fallback analityczny wyłącznie gdy plik w ogóle nie zawiera kolumny eksportu
+        const measured = Math.max(0, (pt.exportKw || pt.pvActualKw || pt.exportVal || pt.exportKwh || 0) * exportPowerMultiplier);
+        if (!hasExportData && existingPvKwp > 0) {
+          pvFallbackUsed = true;
           actualKw = calculateAnalyticalPvKw(date, existingPvKwp, { orientation, region, tiltDeg });
         } else {
           actualKw = measured;
@@ -230,8 +236,9 @@ export function generatePvProfileSeries(points, pvConfig = {}) {
       }
       case PV_MODES.CLIENT_PLUS_EXPANSION: {
         // Dane klienta z OSD + nowa symulowana rozbudowa
-        let baseActual = Math.max(0, pt.exportKw || pt.pvActualKw || pt.exportVal || pt.exportKwh || 0);
-        if (baseActual === 0 && existingPvKwp > 0) {
+        let baseActual = Math.max(0, (pt.exportKw || pt.pvActualKw || pt.exportVal || pt.exportKwh || 0) * exportPowerMultiplier);
+        if (!hasExportData && existingPvKwp > 0) {
+          pvFallbackUsed = true;
           baseActual = calculateAnalyticalPvKw(date, existingPvKwp, { orientation, region, tiltDeg });
         }
         let addedSim = 0;
@@ -281,6 +288,7 @@ export function generatePvProfileSeries(points, pvConfig = {}) {
 
   return {
     actualGenSeries,
-    forecastGenSeries
+    forecastGenSeries,
+    pvFallbackUsed
   };
 }

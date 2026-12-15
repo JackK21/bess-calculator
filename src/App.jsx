@@ -284,6 +284,7 @@ export default function App() {
     inverterPricePln: 19000, // Przybliżona cena falownika Sungrow SH80CX [PLN]
     bessPowerKw: 80.0,
     pvMode: 'simulation_pure', // 'simulation_pure' | 'client_actual' | 'client_plus_expansion'
+    pvCouplingMode: 'dc_hybrid', // 'dc_hybrid' (wspólny falownik PowerKeeper) | 'ac_separate' (osobny falownik PV)
     pvCapacityKwp: 100.0,
     existingPvKwp: 40.0,
     expansionPvKwp: 60.0,
@@ -295,6 +296,7 @@ export default function App() {
     chargeLimitKw: 80.0,
     osdOperator: 'pge', // 'pge' | 'tauron' | 'enea' | 'energa'
     osdNetworkRatePlnKwMonth: 25.40, // Stawka stała sieciowa [PLN/kW/mc]
+    osdMeterType: 'interval', // 'interval' (Dz.U. 2026/1182 §53 suma 10 max) | 'non_interval' (10 * max)
     ureCapacityFeeBasePlnKwh: 0.2194, // Stawka bazowa opłaty mocowej URE 2026 [PLN/kWh]
     tariffMode: 'tou', // 'tou' | 'dynamic' | 'flat'
     tariffGroup: 'B21', // 'B21' | 'B22' | 'B23' | 'C21' | 'C22a' | 'RDN'
@@ -317,20 +319,21 @@ export default function App() {
     enableDsr: false,
     dsrRatePlnPerMwYr: 100000,
     enableCapacityMarket: false,
-    capacityMarketRatePlnPerKwYr: 180,
+    capacityMarketRatePlnPerKwYr: 465,
     enableFcr: false,
-    fcrRatePlnPerMwYr: 95000
+    fcrRatePlnPerMwYr: 95000,
+    peakShavingSafetyMarginPct: 5
   });
 
   const [showPrintReportModal, setShowPrintReportModal] = useState(false);
   const [isWeatherLoading, setIsWeatherLoading] = useState(false);
 
-  // Interactive Stress-Test / Sensitivity sliders inside the Forecast Factors tab
+  // Interactive Stress-Test / Sensitivity sliders inside the Forecast Factors tab (ujednolicone z financialEngine.js)
   const [forecastAdjustments, setForecastAdjustments] = useState({
-    energyInflationPct: 6.0, // Annual tariff inflation %
+    energyInflationPct: 3.5, // Zgodne z financialEngine.js
     subsidyGrantPct: 0.0, // Grant/dotacja % of CAPEX
-    avoidedDowntimePlnYear: 15000, // Value of backup EPS <10ms avoiding production outage
-    omCostPctCapex: 0.8 // Annual O&M + insurance % of CAPEX
+    avoidedDowntimePlnYear: 0, // Wartość zasilania awaryjnego EPS / ATS < 10 ms (domyślnie 0 — wpisuje klient)
+    omCostPctCapex: 1.0 // Zgodne z financialEngine.js (1.0% CAPEX/rok)
   });
 
   const [selectedSampleId, setSelectedSampleId] = useState('zaklad-wtryskarki');
@@ -844,8 +847,8 @@ export default function App() {
     const rawExtRoiYears =
       params.enableBess && firstYearExtendedSavings > 0
         ? extBreakEvenYear || Number((netCapexWithSubsidy / firstYearExtendedSavings).toFixed(1))
-        : 0;
-    const extRoiYears = rawExtRoiYears > 0 ? Math.max(1.0, rawExtRoiYears) : 0;
+        : null;
+    const extRoiYears = rawExtRoiYears;
 
     return {
       netCapexWithSubsidy: Math.round(netCapexWithSubsidy),
@@ -878,7 +881,9 @@ export default function App() {
       inverterCount: invCount,
       inverterModelKw: invKw,
       inverterPricePln: invPrice,
-      bessPowerKw: invKw * invCount
+      bessPowerKw: invKw * invCount,
+      inputUnitMode: 'auto',
+      overrideDt: ''
     }));
     setSpanMode('1day');
     setHourRange({ startHour: 0, endHour: 24 });
@@ -964,19 +969,31 @@ export default function App() {
       }
 
       setRawCsvRows(papaRes.data);
+      setParams(prev => ({ ...prev, inputUnitMode: 'auto', overrideDt: '' }));
       setSpanMode('1day');
       setHourRange({ startHour: 0, endHour: 24 });
-      const dtMin = Math.round((parsed.detectedDt || 0.25) * 60);
+      const dt = parsed.detectedDt || 0.25;
+      const dtMin = Math.round(dt * 60);
       const ppeStr = parsed.ppeCode ? ` • PPE: ${parsed.ppeCode}` : '';
       let maxVal = 0;
       for (const pt of parsed.points) {
         if (pt.val > maxVal) maxVal = pt.val;
       }
+      const effectiveUnit = parsed.detectedUnit === 'kwh' ? 'kwh' : 'kw';
+      const mult = effectiveUnit === 'kwh' ? 1 / dt : 1;
+      const maxKw = maxVal * mult;
+      const isAmbiguous = !parsed.detectedUnit || parsed.detectedUnit === 'auto';
+      const unitLabel =
+        parsed.detectedUnit === 'kwh'
+          ? `kWh → ×${Math.round(1 / dt)} kW`
+          : parsed.detectedUnit === 'kw'
+          ? 'kW'
+          : t('jednostka nieokreślona (przyjęto kW — sprawdź kW/kWh w panelu)', 'unit unspecified (assumed kW — verify kW/kWh in sidebar)');
 
       addToast(
-        'success',
+        isAmbiguous ? 'warning' : 'success',
         t('Wczytano profil obciążenia', 'Load Profile Loaded'),
-        `${file.name} (${parsed.totalRecords.toLocaleString()} ${t('rekordów', 'records')}, ${dtMin} min${ppeStr}) • Pik: ${maxVal.toFixed(1)} kW`
+        `${file.name} (${parsed.totalRecords.toLocaleString()} ${t('rekordów', 'records')}, ${dtMin} min, ${unitLabel}${ppeStr}) • ${t('Pik', 'Peak')}: ${maxKw.toFixed(1)} kW`
       );
     };
 
@@ -1314,28 +1331,181 @@ export default function App() {
 
           <div className="field-group" style={{ marginTop: '0.5rem' }}>
             <div className="field-label">
-              <span>{t('Standard profilu', 'Profile Standard')}</span>
+              <span>{t('Jednostka pliku OSD (CSV)', 'OSD File Unit (CSV)')}</span>
               <span className="mono" style={{ color: 'var(--accent-emerald)', fontWeight: 600 }}>
-                15 min (OSD 15-min)
+                {`${Math.round((m?.detectedDt || parsedProfile?.detectedDt || 0.25) * 60)} min • dt=${m?.detectedDt || parsedProfile?.detectedDt || 0.25}h`}
               </span>
             </div>
+
+            <div
+              className="preset-chips"
+              style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.3rem', marginBottom: '0.45rem' }}
+            >
+              <button
+                type="button"
+                className={`preset-chip ${params.inputUnitMode === 'auto' ? 'active' : ''}`}
+                onClick={() => updateParam('inputUnitMode', 'auto')}
+                title={t('Automatyczna detekcja jednostki z nagłówka CSV', 'Auto-detect unit from CSV header')}
+              >
+                {`Auto (${parsedProfile?.detectedUnit === 'kwh' ? 'kWh' : parsedProfile?.detectedUnit === 'kw' ? 'kW' : '?'})`}
+              </button>
+              <button
+                type="button"
+                className={`preset-chip ${params.inputUnitMode === 'kwh' ? 'active' : ''}`}
+                onClick={() => updateParam('inputUnitMode', 'kwh')}
+                title={t('Wymuś energię w okresie [kWh] — przelicza na moc kW (÷ dt)', 'Force interval energy [kWh] — converts to power kW (÷ dt)')}
+              >
+                {`kWh (×${Math.round(1 / (m?.detectedDt || parsedProfile?.detectedDt || 0.25))})`}
+              </button>
+              <button
+                type="button"
+                className={`preset-chip ${params.inputUnitMode === 'kw' ? 'active' : ''}`}
+                onClick={() => updateParam('inputUnitMode', 'kw')}
+                title={t('Wymuś moc średnią w okresie [kW] (bez mnożnika)', 'Force average power [kW] (×1)')}
+              >
+                {'kW (×1)'}
+              </button>
+            </div>
+
+            {/* Import Sanity Check Box */}
             <div
               style={{
-                fontSize: '0.74rem',
-                color: 'var(--text-muted)',
-                background: 'rgba(16, 185, 129, 0.08)',
-                border: '1px solid rgba(16, 185, 129, 0.2)',
+                fontSize: '0.73rem',
+                color: 'var(--text-secondary)',
+                background: m?.isUnitAmbiguous ? 'rgba(245, 158, 11, 0.08)' : 'var(--bg-elevated)',
+                border: `1px solid ${m?.isUnitAmbiguous ? 'rgba(245, 158, 11, 0.45)' : 'var(--border-subtle)'}`,
                 borderRadius: '6px',
-                padding: '6px 10px',
+                padding: '0.5rem 0.6rem',
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between'
+                flexDirection: 'column',
+                gap: '0.35rem'
               }}
             >
-              <span>{t('Jednostka obliczeniowa:', 'Calculation unit:')} <strong style={{ color: 'var(--text-primary)' }}>kW (moc 15m)</strong></span>
-              <span className="mono" style={{ color: 'var(--accent-primary)', fontSize: '0.7rem' }}>
-                dt = 0.25h
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.35rem' }}>
+                <span style={{ fontWeight: 600, color: m?.effectiveInputUnit === 'kwh' ? 'var(--accent-primary)' : 'var(--accent-emerald)' }}>
+                  {m?.effectiveInputUnit === 'kwh'
+                    ? `${t('Konwersja: kWh → kW', 'Conversion: kWh → kW')} (×${m?.inputPowerMultiplier})`
+                    : t('Wejście: moc średnia kW (×1)', 'Input: avg power kW (×1)')}
+                </span>
+                <span className="mono" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                  {m?.effectiveInputUnit === 'kwh' ? 'P = E / dt' : 'P = raw'}
+                </span>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: '0.4rem',
+                  paddingTop: '0.25rem',
+                  borderTop: '1px solid var(--border-subtle)'
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)' }}>{t('Pik przed BESS', 'Peak before BESS')}</div>
+                  <div className="mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                    {m ? `${m.maxKwBefore} kW` : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)' }}>{t('Zużycie roczne', 'Annual demand')}</div>
+                  <div className="mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                    {m ? `${(m.totalLoadKwh / 1000).toFixed(1)} ${t('MWh/rok', 'MWh/yr')}` : '—'}
+                  </div>
+                </div>
+              </div>
+
+              {m?.isUnitAmbiguous && (
+                <div
+                  style={{
+                    fontSize: '0.69rem',
+                    color: 'var(--accent-amber)',
+                    lineHeight: 1.35,
+                    paddingTop: '0.25rem',
+                    borderTop: '1px solid rgba(245, 158, 11, 0.25)',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '0.3rem'
+                  }}
+                >
+                  <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span>
+                    {t(
+                      'Brak jednostki w nagłówku CSV (przyjęto kW). Jeśli raport OSD podaje energię [kWh/15m], kliknij „kWh” i porównaj MWh/rok z fakturą.',
+                      'No unit in CSV header (defaulted to kW). If your DSO file contains interval energy [kWh/15m], select "kWh" and verify MWh/yr against the bill.'
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {m?.isUnitLowPlausibility && (
+                <div
+                  style={{
+                    fontSize: '0.69rem',
+                    color: 'var(--accent-amber)',
+                    lineHeight: 1.35,
+                    paddingTop: '0.25rem',
+                    borderTop: '1px solid rgba(245, 158, 11, 0.25)',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '0.3rem'
+                  }}
+                >
+                  <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span>
+                    {t(
+                      'Szczyt poboru jest znacznie niższy od mocy umownej (< 35%) — sprawdź, czy plik CSV nie zawiera energii [kWh/15m] zamiast mocy [kW].',
+                      'Peak load is much lower than contracted power (< 35%) — verify whether the CSV contains interval energy [kWh/15m] instead of power [kW].'
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {m?.isPartialYear && (
+                <div
+                  style={{
+                    fontSize: '0.69rem',
+                    color: 'var(--accent-amber)',
+                    lineHeight: 1.35,
+                    paddingTop: '0.25rem',
+                    borderTop: '1px solid rgba(245, 158, 11, 0.25)',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '0.3rem'
+                  }}
+                >
+                  <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span>
+                    {t(
+                      `Dane obejmują ${m.effectiveDays} dni (< 330 dni) — wyniki roczne są ekstrapolacją (×${m.annualMultiplier}) i mogą być obarczone błędem sezonowym.`,
+                      `Dataset covers ${m.effectiveDays} days (< 330 days) — annual figures are extrapolated (×${m.annualMultiplier}) and may carry seasonal bias.`
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {m?.pvFallbackUsed && (
+                <div
+                  style={{
+                    fontSize: '0.69rem',
+                    color: 'var(--accent-amber)',
+                    lineHeight: 1.35,
+                    paddingTop: '0.25rem',
+                    borderTop: '1px solid rgba(245, 158, 11, 0.25)',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '0.3rem'
+                  }}
+                >
+                  <Info size={13} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span>
+                    {t(
+                      'Plik CSV nie zawierał kolumny oddania PV — dla istniejącego PV użyto symulacji analitycznej.',
+                      'CSV had no PV export column — analytical PV fallback was used for existing PV.'
+                    )}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1889,6 +2059,33 @@ export default function App() {
             </div>
           </div>
 
+          {/* PV Coupling Mode: DC-Coupled shared inverter vs AC-Coupled separate PV inverter */}
+          <div className="field-group" style={{ marginBottom: '0.55rem' }}>
+            <div className="field-label">
+              <span>{t('Sprzężenie PV z falownikiem', 'PV Inverter Coupling')}</span>
+            </div>
+            <div className="preset-chips" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.28rem' }}>
+              <button
+                type="button"
+                className={`preset-chip ${(params.pvCouplingMode || 'dc_hybrid') === 'dc_hybrid' ? 'active' : ''}`}
+                style={{ margin: 0, padding: '0.28rem 0.2rem', fontSize: '0.67rem', justifyContent: 'center' }}
+                onClick={() => updateParam('pvCouplingMode', 'dc_hybrid')}
+                title={t('Wspólny falownik hybrydowy PowerKeeper: PV AC + rozładowanie baterii ≤ moc falownika', 'Shared PowerKeeper hybrid inverter: PV AC + BESS discharge ≤ inverter rating')}
+              >
+                ⚡ {t('DC-Coupled (wspólny)', 'DC-Coupled (shared)')}
+              </button>
+              <button
+                type="button"
+                className={`preset-chip ${params.pvCouplingMode === 'ac_separate' ? 'active' : ''}`}
+                style={{ margin: 0, padding: '0.28rem 0.2rem', fontSize: '0.67rem', justifyContent: 'center' }}
+                onClick={() => updateParam('pvCouplingMode', 'ac_separate')}
+                title={t('Istniejąca instalacja PV na osobnym falowniku sieciowym (AC-coupled)', 'Existing PV on separate on-grid inverter (AC-coupled)')}
+              >
+                🔌 {t('AC-Coupled (osobny)', 'AC-Coupled (separate)')}
+              </button>
+            </div>
+          </div>
+
           {/* PV Capacity Inputs based on Mode */}
           {params.pvMode === 'client_plus_expansion' ? (
             <div style={{ background: 'rgba(245, 158, 11, 0.05)', border: '1px solid rgba(245, 158, 11, 0.2)', borderRadius: '6px', padding: '0.5rem', marginBottom: '0.5rem' }}>
@@ -2125,6 +2322,30 @@ export default function App() {
                 updateParam('osdNetworkRatePlnKwMonth', currency === 'EUR' ? Number((val * EUR_PLN_RATE).toFixed(2)) : Number(val.toFixed(2)));
               }}
             />
+          </div>
+
+          <div className="field-group" style={{ marginTop: '0.45rem' }}>
+            <div className="field-label">
+              <span>{t('Typ licznika OSD (kara §53 Dz.U. 2026/1182)', 'DSO Meter Type (§53 Penalty Rule)')}</span>
+            </div>
+            <div className="preset-chips" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.3rem' }}>
+              <button
+                type="button"
+                className={`preset-chip ${(params.osdMeterType || 'interval') === 'interval' ? 'active' : ''}`}
+                onClick={() => updateParam('osdMeterType', 'interval')}
+                title={t('§53 ust. 3 pkt 1: SSVn × suma 10 największych przekroczeń godzinowych w miesiącu', '§53(3)(1): Fixed rate × sum of 10 largest hourly exceedances per month')}
+              >
+                {t('Z rejestracją (Σ10 max)', 'Interval (Σ10 max)')}
+              </button>
+              <button
+                type="button"
+                className={`preset-chip ${params.osdMeterType === 'non_interval' ? 'active' : ''}`}
+                onClick={() => updateParam('osdMeterType', 'non_interval')}
+                title={t('§53 ust. 3 pkt 2: SSVn × 10 × pojedyncze maksymalne przekroczenie', '§53(3)(2): Fixed rate × 10 × single max exceedance')}
+              >
+                {t('Bez rejestracji (10×max)', 'Non-interval (10×max)')}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -2541,8 +2762,8 @@ export default function App() {
             <>
               <div style={{ fontSize: '0.71rem', color: 'var(--text-secondary)', marginBottom: '0.55rem', lineHeight: 1.4 }}>
                 {t(
-                  'PowerKeeper PCS charakteryzuje się czasem reakcji < 10 ms, co pozwala na certyfikację i monetyzację rezerw systemowych PSE i Rynku Mocy.',
-                  'PowerKeeper PCS features <10ms response time, qualifying for certified PSE system reserves, Capacity Market and FCR.'
+                  'Udział magazynów < 2 MW w Rynku Mocy i usługach PSE wymaga agregatora (domyślna prowizja 20%). Rynek Mocy wymaga zdolności dostawy ≥ 4 h (KWD 2030 = 13,39%).',
+                  'BESS units < 2 MW require an aggregator for PSE Capacity Market / balancing services (default 20% fee). Capacity Market requires ≥ 4 h duration (2030 derating = 13.39%).'
                 )}
               </div>
 
@@ -2579,7 +2800,13 @@ export default function App() {
                     />
                     <div style={{ fontSize: '0.66rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
                       {t('Moc dyspozycyjna:', 'Available power:')} {m?.effectiveBessPowerKw || 80} kW ({((m?.effectiveBessPowerKw || 80) / 1000).toFixed(3)} MW)
+                      {m?.requiresAggregator ? ` • ${t('Agregator', 'Aggregator')} (-${m.aggregatorFeePct}%)` : ''}
                     </div>
+                    {m?.dsrExcludedDueToCapacityMarket && (
+                      <div style={{ fontSize: '0.66rem', color: 'var(--accent-amber)', marginTop: '0.2rem' }}>
+                        ⚠️ {t('DSR wyłączony przy aktywnym Rynku Mocy (brak podwójnego liczenia tej samej mocy).', 'DSR excluded while Capacity Market is active (no double counting).')}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -2610,14 +2837,20 @@ export default function App() {
                       type="number"
                       step="10"
                       min="50"
-                      max="450"
+                      max="600"
                       className="number-input mono"
-                      value={params.capacityMarketRatePlnPerKwYr || 180}
+                      value={params.capacityMarketRatePlnPerKwYr || 465}
                       onChange={e => updateParam('capacityMarketRatePlnPerKwYr', Number(e.target.value))}
                     />
                     <div style={{ fontSize: '0.66rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
-                      {t('Współczynnik deratingu dyspozycyjności:', 'Availability derating factor:')} <strong>{m?.nominalBessCapacityKwh >= (m?.effectiveBessPowerKw || 80) * 2 ? '0.85 (≥2h BESS)' : '0.50 (<2h BESS)'}</strong>
+                      {t('KWD 2030 (Dz.U. 2025/1066):', '2030 Derating (KWD):')} <strong>{((m?.capacityMarketDeratingFactor ?? 0.1339) * 100).toFixed(2)}%</strong>
+                      {m?.requiresAggregator ? ` • ${t('Agregator', 'Aggregator')} (-${m.aggregatorFeePct}%)` : ''}
                     </div>
+                    {m?.capacityMarketIneligibleReason && (
+                      <div style={{ fontSize: '0.66rem', color: 'var(--accent-rose)', marginTop: '0.2rem', fontWeight: 600 }}>
+                        ⛔ {m.capacityMarketIneligibleReason}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -2654,7 +2887,7 @@ export default function App() {
                       onChange={e => updateParam('fcrRatePlnPerMwYr', Number(e.target.value))}
                     />
                     <div style={{ fontSize: '0.66rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
-                      {t('Rezerwowane 50% mocy ciągłej PCS:', 'Allocating 50% continuous PCS power:')} {((m?.effectiveBessPowerKw || 80) * 0.5).toFixed(1)} kW
+                      {t('Zarezerwowane pod FCR (odjęte od peak shavingu):', 'Reserved for FCR (deducted from peak shaving):')} <strong>{m?.fcrReservedPowerKw ?? ((m?.effectiveBessPowerKw || 80) * 0.5).toFixed(1)} kW</strong> (SoC 35–65%)
                     </div>
                   </div>
                 )}

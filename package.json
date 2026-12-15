@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "build:deploy": "vite build && node -e \"import('node:fs').then(fs => { fs.copyFileSync('dist/index.html', '../PowerKeeper-Portable-Netlify/index.html'); fs.copyFileSync('dist/index.html', '../index.html'); console.log('Successfully synced index.html to PowerKeeper-Portable-Netlify and root.'); })\"",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "vitest run"
   },
   "dependencies": {
     "lucide-react": "^0.577.0",
@@ -21,6 +22,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.1",
     "vite": "^7.3.1",
-    "vite-plugin-singlefile": "^2.3.3"
+    "vite-plugin-singlefile": "^2.3.3",
+    "vitest": "^5.1.2"
   }
 }
