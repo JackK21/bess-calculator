@@ -220,17 +220,25 @@ export function runBessDispatch({
 
       // -------------------------------------------------------------
       // PRIORYTET 3B: ODZYSKIWANIE REZERWY BUFOROWEJ PEAK SHAVING
-      // Poza oknem URE ładujemy do 75% SoC; w oknie URE doładowanie tylko awaryjne (SoC < 55%),
-      // aby nie dopuścić do wyczerpania rezerwy przed kolejnym pikiem tego samego dnia.
+      // Poza oknem URE i oknem arbitrażu ładujemy do 75% SoC; w oknie URE lub w trakcie wieczornego
+      // okna arbitrażu (17:00–21:59) doładowanie tylko awaryjne (SoC < 55%), co utrzymuje 10 p.p.
+      // strefy martwej (histerezy) poniżej progu arbitrażu (65%) i eliminuje oscylacje ładowanie/rozładowanie.
       // -------------------------------------------------------------
       else if (
         enablePeakShaving &&
         soc < Math.min(0.75, maxSoc) &&
         netLoadKw < contractedPowerKw * 0.85 &&
-        (!isUrePeakHour || allowUreWindowRecovery || soc < 0.55)
+        (
+          soc < 0.55 ||
+          (!(enableArbitrage && hour >= 17 && hour <= 21) && (!isUrePeakHour || allowUreWindowRecovery))
+        )
       ) {
         const safeCeilingKw = Math.min(chargeLimitKw, contractedPowerKw * 0.85);
-        const recoveryTargetSoc = isUrePeakHour && !allowUreWindowRecovery ? Math.min(0.55, maxSoc) : Math.min(0.75, maxSoc);
+        const isInArbitrageWindow = enableArbitrage && hour >= 17 && hour <= 21;
+        const recoveryTargetSoc =
+          isInArbitrageWindow || (isUrePeakHour && !allowUreWindowRecovery)
+            ? Math.min(0.55, maxSoc)
+            : Math.min(0.75, maxSoc);
         if (netLoadKw < safeCeilingKw && soc < recoveryTargetSoc) {
           const headroomKw = Math.max(0, safeCeilingKw - netLoadKw);
           const maxSpaceKw = Math.max(0, ((recoveryTargetSoc - soc) * currentCap) / (dt * acGridChargeEff));

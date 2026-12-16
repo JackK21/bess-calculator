@@ -136,4 +136,60 @@ describe('Etap 4 — Finanse bankowe (IRR, brak podłogi 1.0), Parser, Taryfy i 
     expect(sim.metrics.requiresUreConcession).toBe(false);
     expect(sim.metrics.annualEfcCycles).toBeGreaterThan(0);
   });
+
+  it('6. Brak oscylacji ładowanie/rozładowanie (ping-pong) wieczorem w dni wolne i przy allowUreWindowRecovery', () => {
+    // 2025-11-01 (sobota / Wszystkich Świętych) — 96 kroków po 15 min, obciążenie 16 kW, B21 + PV 100 kWp
+    const points = [];
+    for (let step = 0; step < 96; step++) {
+      const h = Math.floor(step / 4);
+      const m = (step % 4) * 15;
+      const d = new Date(2025, 10, 1, h, m, 0);
+      points.push({
+        time: `2025-11-01 ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`,
+        date: d,
+        val: 16,
+        pvExportKw: 0
+      });
+    }
+    const syntheticProfile = {
+      points,
+      detectedDt: 0.25,
+      detectedUnit: 'kw',
+      totalRecords: points.length,
+      startDate: '2025-11-01',
+      endDate: '2025-11-01',
+      ppeCode: '590322419827104218'
+    };
+
+    const sim = runPowerKeeperSimulation(syntheticProfile, {
+      enableBess: true,
+      enablePeakShaving: true,
+      enableArbitrage: true,
+      tariffGroup: 'B21',
+      contractedPowerKw: 120,
+      chargeLimitKw: 80,
+      pvCapacityKwp: 100,
+      powerKeeperModules: 8,
+      inverterModelKw: 80,
+      bessPowerKw: 80
+    });
+
+    // W oknie wieczornym 17:00-21:59 nie może wystąpić naprzemienne ładowanie z sieci i rozładowanie arbitrażowe
+    let pingPongTransitions = 0;
+    for (let i = 1; i < sim.chartData.length; i++) {
+      const prev = sim.chartData[i - 1];
+      const curr = sim.chartData[i];
+      const prevDischarged = prev.bessDischargeArbKw > 0.1;
+      const currGridCharged = Math.abs(curr.bessChargeGridKw) > 0.1;
+      const prevGridCharged = Math.abs(prev.bessChargeGridKw) > 0.1;
+      const currDischarged = curr.bessDischargeArbKw > 0.1;
+      if ((prevDischarged && currGridCharged) || (prevGridCharged && currDischarged)) {
+        pingPongTransitions++;
+      }
+    }
+    expect(pingPongTransitions).toBe(0);
+    // Wieczorem 17:00-21:59 (kroki 68..87) brak ładowania z sieci przy SoC >= 55%
+    const eveningGridCharges = sim.chartData.slice(68, 88).filter(r => Math.abs(r.bessChargeGridKw) > 0.1);
+    expect(eveningGridCharges.length).toBe(0);
+  });
 });
